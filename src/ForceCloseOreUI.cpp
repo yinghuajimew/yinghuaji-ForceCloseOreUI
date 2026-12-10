@@ -1055,27 +1055,52 @@ public:
 // ★ 每条特征码的引入提交、是否实测、命中地址见 tools/SIGNATURE_PROVENANCE.md
 // ============================================================================
 
-// clang-format off
+// ★ 特征码表改为 {签名, 参数个数} 结构（照上游 2c36dfc 的做法）。
+//   原因：1.26.70 的目标函数是 5 个参数，而旧宏 SKY_AUTO_STATIC_HOOK 把
+//   参数列表写死在调用点，只能表达一种形态。参数个数与真实函数不符时，
+//   detour 读到的参数就没有意义，无法判定钩得对不对。
+//
+//   顺序 = 尝试顺序。规则：更具体的在前（否则会被更宽的那条先接走）。
+//   5 参第 2 条（52 token）是 1.26.62.1 那条（44 token）的延长版，
+//   所以它必须排在前面，否则 1.26.70 会被短模式接走、用错 detour。
+struct OreUiPattern {
+  const char *signature;
+  unsigned argumentCount;
+};
+
 #if __arm__
 // 32 位 arm 暂无可用特征码：现有样本全是 arm64-v8a。
-#define OREUI_PATTERN {""}
+static constexpr OreUiPattern OREUI_PATTERN[] = {{"", 6}};
 
 #elif __aarch64__
-#define OREUI_PATTERN                                                              \
-  std::initializer_list<const char *>({                                            \
-      /* 1.26.62.1 / 1.26.60 —— 实测唯一命中，命中处为函数入口 */                  \
-      "? ? ? D1 ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? 91 ? ? ? B9 ? ? ? D5 F9 03 03 2A", \
-      /* H8 1.26.20 —— 兜底：命中处不是函数入口，仅作最后尝试 */                   \
-      "? ? ? D1 ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? 91 ? ? ? D5 FB 03 03 2A F8 03 02 2A", \
-      /* H4 1.21.130 ~ 1.26.0 —— 1.26.0.2 实测命中 0x8F7452C */                    \
-      "? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? A9 FD 03 00 91 ? ? ? D1 ? ? ? D5 FB 03 00 AA F5 03 07 AA", \
-      /* H2 1.21.90 ~ 1.21.120 —— 实测 1.21.0.03 与 1.21.90.3 命中，均为函数入口 */ \
-      "? ? ? D1 ? ? ? A9 ? ? ? 91 ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? A9 E8 03 03 AA", \
-      /* 1.21.0.03 —— OreUI 首个出现版本，由 derive_sig.py 推导 */                  \
-      "? ? ? D1 ? ? ? A9 ? ? ? 91 ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? AA ? ? ? D5 ? ? ? F9 F4 03 04 AA E4 03 03 AA E3 03 02 AA E2 03 01 AA E1 03 00 AA" \
-  })
-#endif
+// clang-format off
+static constexpr OreUiPattern OREUI_PATTERN[] = {
+    // ---- 上游 2c36dfc 的 6 条，按其原始顺序 ----
+    // 上游第 1 条：5 参，开头是 stp 而非 sub sp
+    {"? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? 91 ? ? ? D1 ? ? ? B9 ? ? ? D5 F7 03 04 AA ? ? ? F9 F6 03 02 2A", 5},
+    // 上游第 2 条：5 参，是 1.26.62.1 那条的延长版（多末尾 "? ? ? F9 F4 03 01 AA"）
+    {"? ? ? D1 ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? 91 ? ? ? B9 ? ? ? D5 F9 03 03 2A ? ? ? F9 F4 03 01 AA", 5},
+    // 上游第 3 条：6 参，开头是 stp + [sp,#x]
+    {"? ? ? D1 ? ? ? A9 ? ? ? F9 ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? 91 ? ? ? D5 F5 03 03 2A F6 03 02 2A ? ? ? F9 F4 03 01 AA", 6},
+    // 上游第 4 条：6 参
+    {"? ? ? D1 ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? 91 ? ? ? D5 FA 03 03 2A F7 03 02 2A ? ? ? F9 F4 03 01 AA", 6},
+    // 上游第 5 条：6 参
+    {"? ? ? D1 ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? 91 ? ? ? D5 F7 03 05 AA FB 03 03 2A", 6},
+    // 上游第 6 条：6 参，即 1.26.62.1 / 1.26.60 实测命中且在函数入口的那条
+    {"? ? ? D1 ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? 91 ? ? ? B9 ? ? ? D5 F9 03 03 2A", 6},
+
+    // ---- 以下 4 条上游没有，是本仓库更早版本的兜底 ----
+    // H8 1.26.20 —— 兜底：命中处不是函数入口，仅作最后尝试
+    {"? ? ? D1 ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? 91 ? ? ? D5 FB 03 03 2A F8 03 02 2A", 6},
+    // H4 1.21.130 ~ 1.26.0 —— 1.26.0.2 实测命中 0x8F7452C
+    {"? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? A9 FD 03 00 91 ? ? ? D1 ? ? ? D5 FB 03 00 AA F5 03 07 AA", 6},
+    // H2 1.21.90 ~ 1.21.120 —— 实测 1.21.0.03 与 1.21.90.3 命中，均为函数入口
+    {"? ? ? D1 ? ? ? A9 ? ? ? 91 ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? A9 E8 03 03 AA", 6},
+    // 1.21.0.03 —— OreUI 首个出现版本，由 derive_sig.py 推导
+    {"? ? ? D1 ? ? ? A9 ? ? ? 91 ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? AA ? ? ? D5 ? ? ? F9 F4 03 04 AA E4 03 03 AA E3 03 02 AA E2 03 01 AA E1 03 00 AA", 6},
+};
 // clang-format on
+#endif
 
 
 namespace {
@@ -1472,19 +1497,79 @@ void applyConfig(OreUi &ore_ui) {
   }
 }
 
-SKY_AUTO_STATIC_HOOK(Hook2, memory::HookPriority::Normal, OREUI_PATTERN, void,
-                     OreUi &a1, void *a2, void *a3, void *a4, void *a5,
-                     void *a6) {
-  origin(a1, a2, a3, a4, a5, a6);
+// ================================================================
+// OreUI 挂钩 —— 照上游 2c36dfc 的做法，不再用 SKY_AUTO_STATIC_HOOK
+// ================================================================
+// ★ 为什么换掉宏：那个宏把参数列表写死在调用点，一个宏只能表达一种
+//   参数形态。而 1.26.70 的目标函数是 5 参，旧版本是 6 参，两者必须
+//   按特征码各自配对各自的 detour。
+//
+// ★ 上游的取舍：遍历特征码，第一个 resolve 成功就 hook，**不验证、
+//   不等待、装上就留**，unhook 只写在析构里。改动前这里是"装上去等
+//   游戏调用"，但 OreUI 配置函数往往要等玩家进到某个界面才调一次，
+//   等不到就拆掉换下一条，拆装瞬间正好错过调用 —— 表现成"全部失效"。
+#if __aarch64__
+using OreUiOriginal5 = void (*)(OreUi &, void *, bool, bool, void *);
+using OreUiOriginal6 = void (*)(OreUi &, void *, void *, void *, void *, void *);
 
+static memory::FuncPtr oreUiOriginal = nullptr;
+
+void oreUiDetour5(OreUi &a1, void *a2, bool a3, bool a4, void *a5) {
+  reinterpret_cast<OreUiOriginal5>(oreUiOriginal)(a1, a2, a3, a4, a5);
   try {
     applyConfig(a1);
-  } catch (const std::exception &e) {
-    logConfigError(std::string("Failed to apply OreUI config: ") + e.what());
   } catch (...) {
     logConfigError("Failed to apply OreUI config: unknown error");
   }
 }
+
+void oreUiDetour6(OreUi &a1, void *a2, void *a3, void *a4, void *a5, void *a6) {
+  reinterpret_cast<OreUiOriginal6>(oreUiOriginal)(a1, a2, a3, a4, a5, a6);
+  try {
+    applyConfig(a1);
+  } catch (...) {
+    logConfigError("Failed to apply OreUI config: unknown error");
+  }
+}
+
+struct OreUiHookRegistration {
+  memory::FuncPtr target = nullptr;
+  memory::FuncPtr detour = nullptr;
+  bool registered = false;
+
+  OreUiHookRegistration() {
+    for (const auto &pattern : OREUI_PATTERN) {
+      if (!pattern.signature || !pattern.signature[0])
+        continue;
+      target = memory::resolveIdentifier(pattern.signature);
+      if (!target)
+        continue;
+
+      // 5 参用 detour5，其余用 detour6。OreUi& 在两种形态下都是首参，
+      // 所以 a1 始终是我们要改的那个对象。
+      detour = (pattern.argumentCount == 5)
+                   ? memory::toFuncPtr(&oreUiDetour5)
+                   : memory::toFuncPtr(&oreUiDetour6);
+
+      registered =
+          memory::hook(target, detour, &oreUiOriginal,
+                       memory::HookPriority::Normal) == 0;
+      LOGF("OreUI pattern matched (%u args), hook %s", pattern.argumentCount,
+           registered ? "installed" : "FAILED");
+      break;
+    }
+    if (!registered)
+      LOGFE("No OreUI pattern matched; config will not be applied.");
+  }
+
+  ~OreUiHookRegistration() {
+    if (registered)
+      memory::unhook(target, detour);
+  }
+};
+
+static OreUiHookRegistration oreUiHookRegistration;
+#endif
 
 } // namespace
 
