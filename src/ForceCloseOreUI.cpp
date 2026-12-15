@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdio>
+#include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -346,6 +347,81 @@ static std::string getRuntimePackageName() {
 // 配置目录：逐级创建 + 可写探测 + 内部存储兜底
 // 只在第一次调用时确定，之后走缓存。
 // ----------------------------------------------------------------
+// ----------------------------------------------------------------
+// 跨路径配置同步
+//
+// 修改版（路径改写版）把游戏数据挪到 /games/com.mojang/ 下，原版在
+// Android/data/<pkg>/ 下。两边的 ForceCloseOreUI 目录都可能存在，
+// 但用户只会改其中一份 —— 另一份改了读不到。
+//
+// 这里按 mtime 取最新的那份，复制到当前选中的目录，使两边一致。
+// ----------------------------------------------------------------
+
+/** 文件 mtime（秒）；不存在返回 -1 */
+static long long depFileMtimeSec(const std::string &path) {
+  struct stat st;
+  if (stat(path.c_str(), &st) != 0)
+    return -1;
+  return (long long)st.st_mtime;
+}
+
+/** 整文件复制；先写临时文件再 rename，失败不损坏已有配置 */
+static bool depCopyFileOver(const std::string &from, const std::string &to) {
+  std::ifstream in(from, std::ios::binary);
+  if (!in)
+    return false;
+  std::string data((std::istreambuf_iterator<char>(in)),
+                   std::istreambuf_iterator<char>());
+  in.close();
+
+  const std::string tmp = to + ".sync";
+  {
+    std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+    if (!out)
+      return false;
+    out.write(data.data(), (std::streamsize)data.size());
+    if (!out) {
+      out.close();
+      unlink(tmp.c_str());
+      return false;
+    }
+  }
+  if (rename(tmp.c_str(), to.c_str()) != 0) {
+    unlink(tmp.c_str());
+    return false;
+  }
+  return true;
+}
+
+/** 让所有候选目录的 config.json 保持一致，以 mtime 最新的一份为准 */
+static void depSyncConfigAcrossDirs(const std::vector<std::string> &dirs,
+                                    const std::string &selected) {
+  const std::string selPath = selected + "config.json";
+  long long bestTime = -1;
+  std::string bestPath;
+
+  for (const auto &dir : dirs) {
+    std::string p = dir + "config.json";
+    long long t = depFileMtimeSec(p);
+    if (t > bestTime) {
+      bestTime = t;
+      bestPath = p;
+    }
+  }
+  if (bestPath.empty() || bestTime < 0)
+    return;
+
+  const long long selTime = depFileMtimeSec(selPath);
+  if (bestPath == selPath || selTime >= bestTime)
+    return;
+
+  if (depCopyFileOver(bestPath, selPath)) {
+    LOGF("Config synced: %s -> %s", bestPath.c_str(), selPath.c_str());
+  } else {
+    LOGF("Config sync failed: %s -> %s", bestPath.c_str(), selPath.c_str());
+  }
+}
+
 static std::string getDepConfigDir() {
   static std::string cached;
   if (!cached.empty())
@@ -377,6 +453,10 @@ static std::string getDepConfigDir() {
       g_depLogFilePath = base + "debug.log";
       writeLogHeader();
       LOGF("Using config dir: %s", base.c_str());
+      // 两条候选路径各可能有一份 config.json：修改版改的是
+      // /games/com.mojang 那份，原版改的是 Android/data 那份。
+      // 按 mtime 取最新的一份复制过来，两边保持一致。
+      depSyncConfigAcrossDirs(candidates, cached);
       return cached;
     }
     LOGF("Path not writable: %s (errno=%d: %s)", base.c_str(), errno, strerror(errno));
@@ -1214,6 +1294,51 @@ ConfigFiles resolveConfigFiles() {
   std::vector<fs::path> candidates = getConfigDirCandidates();
   fs::path target_dir = selectWritableConfigDir(candidates);
   fs::path target = target_dir / kConfigFileName;
+  // 多条候选各自可能有一份 config.json：修改版把游戏数据挪到
+  // /games/com.mojang，原版在 Android/data。用户在任一处改了配置
+  // 都应当生效 —— 取 mtime 最新的那份复制到选中目录。
+  {
+    long long bestSec = -1;
+    fs::path bestPath;
+    std::error_code ec;
+    for (const auto &dir : candidates) {
+      fs::path p = dir / kConfigFileName;
+      if (!fs::exists(p, ec) || ec)
+        continue;
+      auto t = fs::last_write_time(p, ec);
+      if (ec)
+        continue;
+      long long secs =
+          (long long)std::chrono::duration_cast<std::chrono::seconds>(
+              t.time_since_epoch())
+              .count();
+      if (secs > bestSec) {
+        bestSec = secs;
+        bestPath = p;
+      }
+    }
+    if (!bestPath.empty() && bestPath != target) {
+      long long targetSec = -1;
+      if (fs::exists(target, ec) && !ec) {
+        auto t = fs::last_write_time(target, ec);
+        if (!ec)
+          targetSec =
+              (long long)std::chrono::duration_cast<std::chrono::seconds>(
+                  t.time_since_epoch())
+                  .count();
+      }
+      if (targetSec < bestSec) {
+        fs::copy_file(bestPath, target, fs::copy_options::overwrite_existing, ec);
+        if (!ec) {
+          LOGF("Config synced: %s -> %s", bestPath.c_str(), target.c_str());
+        } else {
+          LOGFE("Config sync failed: %s -> %s", bestPath.c_str(),
+                target.c_str());
+        }
+      }
+    }
+  }
+
 
   if (pathExists(target))
     return {target, target};
