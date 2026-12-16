@@ -29,4 +29,11 @@ target("ForceCloseOreUI")
         add_syslinks("z")
         add_packages("preloader_android")
         add_cxxflags("-DLLVM_TARGETS_TO_BUILD=\"ARM;AArch64;BPF\"")
+        -- 16KB 页对齐。Android 15+ / 天玑 9400+ 的设备页大小是 16384，
+        -- NDK r26 默认仍按 4KB 对齐产出 LOAD 段，加载器会因此拒绝该 so，
+        -- 即使能加载，地址计算也可能错位。独立版一直带着这个参数，
+        -- 依赖版漏了 —— 这是两者最关键的差异之一。
+        -- 必须用 add_shflags：xmake 对 shared 目标走 clang++ 链接，
+        -- 只有 shflags 会真正进到链接命令行，add_ldflags 会被丢掉。
+        add_shflags("-Wl,-z,max-page-size=16384")
     end
